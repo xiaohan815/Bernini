@@ -2,6 +2,7 @@
 # torch CUDA 12.4 build -- resolved from the PyTorch wheel index:
 --extra-index-url https://download.pytorch.org/whl/cu124
 torch==2.5.1+cu124
+torchvision==0.20.1
 diffusers==0.35.2
 # diffusers needs accelerate for the low_cpu_mem_usage load path, which is
 # mandatory for the Wan2.2 transformer (it keeps fp32-sensitive modules).
@@ -32,11 +33,11 @@ openai>=1.0
 # Powers gradio_demo.py (the in-browser UI on top of the Bernini pipeline).
 gradio==6.15.0
 
-# ---- Open-VeOmni (REQUIRED, installed separately) ----
-# Open-VeOmni (Apache-2.0, Python 3.11) is a required dependency: all inference
-# paths import it, including single-GPU. It is not listed as a plain requirement
-# here because it must be installed with --no-deps, so it does not pull in a
-# different torch build and override the pinned torch==2.5.1+cu124 above.
+# ---- Open-VeOmni (installed separately for full Bernini / parallel paths) ----
+# Open-VeOmni (Apache-2.0, Python 3.11) is required by the full Bernini planner
+# and multi-process parallel paths. It is not listed as a plain requirement here
+# because it must be installed with --no-deps, so it does not pull in a different
+# torch build and override the pinned torch==2.5.1+cu124 above.
 # After installing this file, run:
 #   pip install --no-deps git+https://github.com/ByteDance-Seed/VeOmni.git@v0.1.10
 

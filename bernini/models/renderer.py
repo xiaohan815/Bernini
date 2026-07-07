@@ -24,6 +24,7 @@ from transformers import UMT5EncoderModel
 from transformers.configuration_utils import PretrainedConfig
 from transformers.modeling_utils import PreTrainedModel
 
+from ..device_utils import clear_device_cache, get_config_torch_dtype, resolve_device
 from .wan_diffusion import GEN_Wanx22
 
 
@@ -42,6 +43,7 @@ class BerniniRendererConfig(PretrainedConfig):
         use_src_id_rotary_emb: bool = True,
         interpolate_src_id: bool = True,
         max_trained_src_id: int = 5,
+        torch_dtype=None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -59,6 +61,7 @@ class BerniniRendererConfig(PretrainedConfig):
         # unseen integer ids. The noisy target keeps source_id 0.
         self.interpolate_src_id = interpolate_src_id
         self.max_trained_src_id = max_trained_src_id
+        self.torch_dtype = torch_dtype
         self.architectures = ["BerniniRendererModel"]
 
 
@@ -68,8 +71,9 @@ class BerniniRendererModel(PreTrainedModel):
     def __init__(self, config: BerniniRendererConfig):
         super().__init__(config)
         self.max_sequence_length = config.max_sequence_length
+        self.weight_dtype = get_config_torch_dtype(config)
         self.t5_text_encoder = UMT5EncoderModel.from_pretrained(
-            config.wan22_base, subfolder="text_encoder", torch_dtype=torch.bfloat16
+            config.wan22_base, subfolder="text_encoder", torch_dtype=self.weight_dtype
         )
         self.diff_dec = GEN_Wanx22(config)
         for param in self.parameters():
@@ -112,11 +116,12 @@ class BerniniRendererModel(PreTrainedModel):
         omega_scale: float = 0.75,
         flow_shift: float = 5.0,
         seed: int = 42,
-        device="cuda",
+        device="auto",
         eta: float = 0.5,
         norm_threshold=(50.0, 50.0),
         momentum: float = -0.5,
     ):
+        device = resolve_device(device)
         self.t5_text_encoder = self.t5_text_encoder.to(device)
         prompt_embeds = self.encode_prompt(input_ids, attention_mask)
         uncond_prompt_embeds = (
@@ -125,7 +130,7 @@ class BerniniRendererModel(PreTrainedModel):
             else None
         )
         self.t5_text_encoder = self.t5_text_encoder.to("cpu")
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
 
         return self.diff_dec.sample(
             prompt_embeds=prompt_embeds,

@@ -28,6 +28,7 @@ from einops import rearrange
 from tqdm import tqdm
 from transformers.utils import logging
 
+from ..device_utils import clear_device_cache, get_config_torch_dtype, resolve_device
 from .scheduler import FlowMatchScheduler
 from .transformer_wan import WanTransformer3DModel
 
@@ -44,12 +45,12 @@ def _load_json_config(config_path: Optional[str]):
     return None
 
 
-def _build_wan_transformer_from_config(config_dict, *, use_src_id_rotary_emb: bool):
+def _build_wan_transformer_from_config(config_dict, *, use_src_id_rotary_emb: bool, torch_dtype: torch.dtype):
     config_dict = dict(config_dict or {})
     config_dict["use_src_id_rotary_emb"] = use_src_id_rotary_emb
     default_dtype = torch.get_default_dtype()
     try:
-        torch.set_default_dtype(torch.bfloat16)
+        torch.set_default_dtype(torch_dtype)
         return WanTransformer3DModel.from_config(config_dict)
     finally:
         torch.set_default_dtype(default_dtype)
@@ -147,9 +148,10 @@ class GEN_Wanx22(nn.Module):
         self.transformer_config_path = getattr(config, "transformer_config_path", None)
         self.transformer_2_config_path = getattr(config, "transformer_2_config_path", None)
 
+        self.weight_dtype = get_config_torch_dtype(config)
         common = dict(
             use_src_id_rotary_emb=config.use_src_id_rotary_emb,
-            torch_dtype=torch.bfloat16,
+            torch_dtype=self.weight_dtype,
         )
         # from_pretrained loads the Wan2.2 base transformer (bf16, with the
         # precision-sensitive modules kept in fp32); the Bernini checkpoint is
@@ -162,6 +164,7 @@ class GEN_Wanx22(nn.Module):
                 self.transformer = _build_wan_transformer_from_config(
                     transformer_cfg,
                     use_src_id_rotary_emb=config.use_src_id_rotary_emb,
+                    torch_dtype=self.weight_dtype,
                 )
             else:
                 self.transformer = WanTransformer3DModel.from_pretrained(
@@ -177,6 +180,7 @@ class GEN_Wanx22(nn.Module):
                 self.transformer_2 = _build_wan_transformer_from_config(
                     transformer_2_cfg,
                     use_src_id_rotary_emb=config.use_src_id_rotary_emb,
+                    torch_dtype=self.weight_dtype,
                 )
             else:
                 self.transformer_2 = WanTransformer3DModel.from_pretrained(
@@ -245,7 +249,7 @@ class GEN_Wanx22(nn.Module):
         omega_scale=0.75,
         flow_shift=5.0,
         seed=42,
-        device="cuda",
+        device="auto",
         eta=1.0,
         norm_threshold=(50.0, 50.0),
         momentum=0.0,
@@ -261,6 +265,7 @@ class GEN_Wanx22(nn.Module):
           - ``v2v_apg``   : video editing, single-condition APG (2 forwards)
           - ``t2v_apg``   : text-to-video, single-condition APG (2 forwards)
         """
+        device = resolve_device(device)
         if self.use_unipc:
             self.scheduler.set_timesteps(num_inference_steps)
         else:
@@ -301,7 +306,7 @@ class GEN_Wanx22(nn.Module):
         self.transformer.to(device)
         if self.transformer_2 is not None:
             self.transformer_2.to("cpu")
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
         switched = False
 
         # APG momentum buffers / per-condition norm thresholds.
@@ -324,7 +329,7 @@ class GEN_Wanx22(nn.Module):
 
             if t < boundary_timestep and not switched and self.transformer_2 is not None:
                 self.transformer.to("cpu")
-                torch.cuda.empty_cache()
+                clear_device_cache(device)
                 self.transformer_2.to(device)
                 switched = True
                 omega_vid *= omega_scale
@@ -591,11 +596,12 @@ class GEN_Wanx22(nn.Module):
         omega_scale=1.0,
         flow_shift=5.0,
         seed=42,
-        device='cuda',
+        device="auto",
         **kwargs,
     ):
         # only support batchsize=1
-        weight_dtype = torch.bfloat16
+        device = resolve_device(device)
+        weight_dtype = self.weight_dtype
 
         if self.use_unipc:
             self.scheduler = UniPCMultistepScheduler.from_config(self.config.scheduler_config_path, flow_shift=flow_shift)
@@ -641,7 +647,7 @@ class GEN_Wanx22(nn.Module):
             if self.transformer_2 is not None:
                 self.transformer_2.to('cpu')  
             self.transformer.to(device)
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
     
         switched = False  
         cur_omega_txt = omega_txt
@@ -658,7 +664,7 @@ class GEN_Wanx22(nn.Module):
                 if local_device_moves:
                     self.transformer.to('cpu')
                     self.transformer_2.to(device)
-                torch.cuda.empty_cache()
+                clear_device_cache(device)
                 switched = True
                 cur_omega_txt = omega_txt * omega_scale
                 cur_omega_tgt = omega_tgt * omega_scale
@@ -779,7 +785,7 @@ class GEN_Wanx22(nn.Module):
             self.transformer.to('cpu')
             if self.transformer_2 is not None:
                 self.transformer_2.to('cpu')
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
         pred_vae_latent = rearrange(
             noisy_vae_latent,
             'b (t h w) (pt ph pw c) -> b c (t pt) (h ph) (w pw)',

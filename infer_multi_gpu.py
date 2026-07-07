@@ -74,6 +74,8 @@ def main():
     args = parser.parse_args()
     apply_case_file(args)
     setup_logging()
+    if args.device not in ("auto", "cuda"):
+        raise ValueError("infer_multi_gpu.py is CUDA-only; use infer_single_gpu.py for mps/cpu.")
 
     rank = int(os.environ["RANK"])
     local_rank = int(os.environ["LOCAL_RANK"])

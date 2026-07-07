@@ -1,0 +1,24 @@
+# ---- Core (Apple Silicon / macOS) ----
+# This file intentionally does not install CUDA wheels or flash-attn.
+torch==2.5.1
+torchvision==0.20.1
+diffusers==0.35.2
+accelerate==0.34.2
+transformers==4.57.3
+safetensors
+einops
+numpy
+Pillow
+tqdm
+ftfy
+scipy
+
+# ---- Video / image I/O ----
+imageio
+imageio-ffmpeg
+
+# ---- Prompt engineering (recommended) ----
+openai>=1.0
+
+# ---- Gradio demo ----
+gradio==6.15.0

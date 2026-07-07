@@ -33,13 +33,10 @@ from diffusers.video_processor import VideoProcessor
 from tqdm import tqdm
 from transformers import AutoConfig, AutoTokenizer, AutoProcessor, Qwen2_5_VLModel
 
-from .data.bernini_process import bernini_process_sample
-from .data.bernini_template import BerniniTemplate
-from .data.utils.video_utils import PathVideoReader, smart_video_nframes
 from .data_utils import make_divisible, preprocess_image, preprocess_video, tensor_to_bytes, get_vit_features, get_vae_features, FakeVideoReader, create_fake_image, VAEVideoTransform
+from .device_utils import clear_device_cache, get_config_torch_dtype, get_torch_dtype, resolve_device
 from .io_utils import save_output
-from .models import BerniniConfig, BerniniModel
-from .models import BerniniRendererConfig, BerniniRendererModel
+from .models.renderer import BerniniRendererConfig, BerniniRendererModel
 from .models.transformer_wan import WanRotaryPosEmbed
 from .weights import load_weights
 
@@ -210,8 +207,8 @@ class BerniniRendererPipeline:
         self.model = model
         self.vae = vae
         self.tokenizer = tokenizer
-        self.device = device
-        self.weight_dtype = torch.bfloat16
+        self.device = resolve_device(device)
+        self.weight_dtype = get_config_torch_dtype(model.config, self.device)
 
     @classmethod
     def from_pretrained(
@@ -219,11 +216,14 @@ class BerniniRendererPipeline:
         config_dir: str,
         high_noise_ckpt: str = None,
         low_noise_ckpt: str = None,
-        device="cuda",
+        device="auto",
         load_ckpt_weights: bool = True,
         **config_overrides,
     ) -> "BerniniRendererPipeline":
+        device = resolve_device(device)
+        dtype_override = config_overrides.pop("torch_dtype", None)
         config = BerniniRendererConfig.from_pretrained(config_dir, **config_overrides)
+        config.torch_dtype = get_torch_dtype(device, dtype_override)
         config.wan22_base = _prefer_local_dir(
             config.wan22_base, config_dir, "tokenizer", "text_encoder", "vae"
         )
@@ -331,7 +331,7 @@ class BerniniRendererPipeline:
             ]
 
         self.vae.to("cpu")
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
 
         if h is None:
             h, w = height, width
@@ -363,7 +363,7 @@ class BerniniRendererPipeline:
             momentum=momentum,
         )
         self.model.to("cpu")
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
 
         if not write_output:
             return None
@@ -372,7 +372,7 @@ class BerniniRendererPipeline:
         self.vae.to(device)
         output = _vae_decode(self.vae, latents)
         self.vae.to("cpu")
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
 
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         save_output(output, output_path, fps=fps)
@@ -388,8 +388,8 @@ class BerniniPipeline:
         self.vae = vae
         self.t5_tokenizer = t5_tokenizer
         self.vit_processor = vit_processor
-        self.device = device
-        self.weight_dtype = torch.bfloat16
+        self.device = resolve_device(device)
+        self.weight_dtype = get_config_torch_dtype(config, self.device)
         self.text_encoder = model.mllm
         self.connector = getattr(model, "connector", None)
 
@@ -398,10 +398,18 @@ class BerniniPipeline:
         cls,
         config_dir: str,
         ckpt: str = None,
-        device="cuda",
+        device="auto",
         **config_overrides,
     ) -> "BerniniPipeline":
+        from .models.bernini import BerniniConfig, BerniniModel
+
+        device = resolve_device(device)
+        dtype_override = config_overrides.pop("torch_dtype", None)
         config = BerniniConfig.from_pretrained(config_dir, **config_overrides)
+        config.torch_dtype = get_torch_dtype(device, dtype_override)
+        if device.type != "cuda" and getattr(config, "mllm_attn_implementation", None) == "flash_attention_2":
+            logger.warning("forcing mllm_attn_implementation='sdpa' on non-CUDA device %s", device)
+            config.mllm_attn_implementation = "sdpa"
         _localize_bernini_config(config, config_dir)
         if ckpt is None: ckpt = config_dir
         model = BerniniModel.from_pretrained(
@@ -492,6 +500,8 @@ class BerniniPipeline:
         max_duration: int = None,
     ):
         from bernini.data_utils import generate_unified_inputs
+        from .data.utils.video_utils import PathVideoReader, smart_video_nframes
+
         # Build image/video path lists, filtering out None values.
         if images is not None:
             input_image_paths = [img for img in images if img is not None]
@@ -537,7 +547,7 @@ class BerniniPipeline:
                 image_vae_latents.append(latent)
             row_data['image_vae_latents'] = image_vae_latents
             del image_tensors
-            torch.cuda.empty_cache()
+            clear_device_cache(self.device)
         
         if video is not None or num_frames > 1:
             row_data["video_embeds"] = []
@@ -599,7 +609,7 @@ class BerniniPipeline:
                 row_data['video_vae_latents'].append(video_vae_latent)
                 del video_tensor
 
-                torch.cuda.empty_cache()
+                clear_device_cache(self.device)
         
         return row_data
 
@@ -612,6 +622,9 @@ class BerniniPipeline:
         t5_neg_prompt: str = "",
         use_qwen_neg_prompt: bool = True,
     ):
+        from .data.bernini_process import bernini_process_sample
+        from .data.bernini_template import BerniniTemplate
+
         if neg_prompt is not None:
             t5_neg_prompt = neg_prompt
         rope = WanRotaryPosEmbed(
@@ -796,7 +809,7 @@ class BerniniPipeline:
                 mask_len = torch.Tensor([np.floor(n_query_tokens * mask_ratio)]).to(device)
                 # masks out at least one for the next iteration
                 mask_len = torch.maximum(
-                    torch.Tensor([1]).cuda(), torch.minimum(torch.sum(mask, dim=-1, keepdims=True) - 1, mask_len)
+                    mask.new_tensor([1]), torch.minimum(torch.sum(mask, dim=-1, keepdims=True) - 1, mask_len)
                 )
                 # get masking for next iteration
                 mask_next = torch.zeros_like(mask)  # zero init
@@ -934,7 +947,7 @@ class BerniniPipeline:
         random.seed(int(seed))
         np.random.seed(int(seed))
         torch.manual_seed(int(seed))
-        if torch.cuda.is_available():
+        if device.type == "cuda" and torch.cuda.is_available():
             torch.cuda.manual_seed_all(int(seed))
         # Resolve fps aliases: fps sets default for both vae_fps and vit_fps
         vae_fps = fps
@@ -970,7 +983,7 @@ class BerniniPipeline:
             vae_fps=vae_fps,
         )
         self.vae.to("cpu")
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
         input_dict = self.transform_inputs(
             sample,
             num_frames,
@@ -1063,7 +1076,7 @@ class BerniniPipeline:
             self.connector.to('cpu')
         if getattr(self.model, "vit_decoder", None) is not None:
             self.model.vit_decoder.to('cpu')
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
 
         if getattr(self.model, "t5_text_encoder", None) is not None:
             self.model.t5_text_encoder.to(device)
@@ -1088,7 +1101,7 @@ class BerniniPipeline:
         cond_embeds_wotxt_wovit = torch.cat([neg_t5_embeds, cond_embeds_wotxt_wovit], dim=1)
         if getattr(self.model, "t5_text_encoder", None) is not None:
             self.model.t5_text_encoder.to('cpu')
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
 
         def is_image_vae_shape(shape):
             shape = shape.tolist() if isinstance(shape, torch.Tensor) else shape
@@ -1142,7 +1155,7 @@ class BerniniPipeline:
         if width is None or width <= 0:
             width = int(target_vae_shape[2]) * 8
 
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
         latents = self.model.diff_dec.sample_bernini_wvitcfg(
             prompt_embeds_wtxt_wvit=cond_embeds_wtxt_wvit.to(self.weight_dtype),
             prompt_embeds_wtxt_wovit=cond_embeds_wtxt_wovit.to(self.weight_dtype) if cond_embeds_wtxt_wovit is not None else None,
@@ -1173,7 +1186,7 @@ class BerniniPipeline:
         self.vae.to(device)
         output = _vae_decode(self.vae, latents)
         self.vae.to("cpu")
-        torch.cuda.empty_cache()
+        clear_device_cache(device)
 
         os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
         save_output(output, output_path, fps=vae_fps)

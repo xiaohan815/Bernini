@@ -61,6 +61,11 @@ def add_common_args(parser):
     g.add_argument("--max_trained_src_id", type=int, default=5,
                    help="largest source_id seen during training; sources beyond this are "
                         "interpolated into [1, max_trained_src_id] (default: 5)")
+    g.add_argument(
+        "--device",
+        default="auto",
+        help="compute device: auto, cuda, cuda:0, mps, or cpu (default: auto)",
+    )
 
     g = parser.add_argument_group("input")
     g.add_argument("--prompt", default=None, help="text prompt / editing instruction")

@@ -20,13 +20,19 @@ import math
 import os
 from typing import List, Union
 
-import decord
 import numpy as np
 import torch
 from PIL import Image
 from torchvision import transforms
 from torchvision.transforms import InterpolationMode
 from torchvision.transforms import functional as F
+
+from .device_utils import autocast_for_device, resolve_device
+
+try:
+    import decord
+except ImportError:
+    decord = None
 
 
 def make_divisible(value: int, stride: int) -> int:
@@ -141,14 +147,38 @@ class VideoFrameReader:
     """Read RGB frames from a local video file by index."""
 
     def __init__(self, video_path: str):
-        self.vr = decord.VideoReader(video_path, num_threads=1, ctx=decord.cpu(0), fault_tol=1)
-        self.vr.seek(0)
-        self.fps = self.vr.get_avg_fps()
-        self.length = len(self.vr)
+        self.video_path = video_path
+        if decord is not None:
+            self.backend = "decord"
+            self.vr = decord.VideoReader(video_path, num_threads=1, ctx=decord.cpu(0), fault_tol=1)
+            self.vr.seek(0)
+            self.fps = self.vr.get_avg_fps()
+            self.length = len(self.vr)
+            return
+
+        import imageio
+
+        self.backend = "imageio"
+        self.vr = imageio.get_reader(video_path, "ffmpeg")
+        meta = self.vr.get_meta_data()
+        self.fps = meta.get("fps", 16)
+        try:
+            self.length = self.vr.count_frames()
+        except Exception as exc:
+            nframes = meta.get("nframes")
+            if not isinstance(nframes, int) or nframes <= 0:
+                raise RuntimeError(
+                    "Could not determine video frame count without decord. "
+                    "Install decord or use a video readable by imageio-ffmpeg."
+                ) from exc
+            self.length = nframes
 
     def sample(self, frame_indices: List[int]) -> List[Image.Image]:
         indices = [max(0, min(int(i), self.length - 1)) for i in frame_indices]
-        frames = self.vr.get_batch(indices).asnumpy()
+        if self.backend == "decord":
+            frames = self.vr.get_batch(indices).asnumpy()
+        else:
+            frames = [self.vr.get_data(i) for i in indices]
         return [Image.fromarray(f).convert("RGB") for f in frames]
 
 
@@ -185,9 +215,10 @@ def create_fake_image(height: int, width: int) -> Image.Image:
 
 def preprocess_video(
     video_path, fps=16, max_image_size=624, min_image_size=1, max_image_num=81,
-    torch_dtype=torch.float32, device="cuda",
+    torch_dtype=torch.float32, device="auto",
 ) -> torch.Tensor:
     """Read a video and return a normalized tensor `[1, C, T, H, W]`."""
+    device = resolve_device(device)
     transform = VAEVideoTransform(max_image_size=max_image_size, min_image_size=min_image_size)
     reader = VideoFrameReader(video_path)
     idx = smart_video_nframes(
@@ -208,16 +239,18 @@ def _load_image(image) -> Image.Image:
 
 
 def preprocess_image(image, max_image_size=624, min_image_size=1,
-                     torch_dtype=torch.float32, device="cuda") -> torch.Tensor:
+                     torch_dtype=torch.float32, device="auto") -> torch.Tensor:
     """Return a normalized tensor `[1, C, 1, H, W]` for a single image."""
+    device = resolve_device(device)
     transform = VAEVideoTransform(max_image_size=max_image_size, min_image_size=min_image_size)
     img_tensor = transform(_load_image(image)).unsqueeze(0).unsqueeze(2)
     return img_tensor.to(dtype=torch_dtype, device=device)
 
 
 def preprocess_images(images, max_image_size=624, min_image_size=1,
-                      torch_dtype=torch.float32, device="cuda") -> torch.Tensor:
+                      torch_dtype=torch.float32, device="auto") -> torch.Tensor:
     """Return a normalized tensor `[1, C, N, H, W]` for a list of images."""
+    device = resolve_device(device)
     transform = VAEVideoTransform(max_image_size=max_image_size, min_image_size=min_image_size)
     frames = [transform(_load_image(img)) for img in images]
     video_tensor = torch.stack(frames, dim=0).permute(1, 0, 2, 3).unsqueeze(0)
@@ -303,7 +336,7 @@ def tensor_to_bytes(x):
 def get_vit_features(mllm_model, pixel_values, image_grid_thw):
     pixel_values = pixel_values.type(mllm_model.dtype).to(mllm_model.device)
     image_grid_thw = image_grid_thw.to(mllm_model.device)
-    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
+    with torch.no_grad(), autocast_for_device(mllm_model.device, dtype=mllm_model.dtype):
         image_embeds = mllm_model.visual(pixel_values, grid_thw=image_grid_thw)
     split_sizes = (image_grid_thw.prod(-1) //
                    mllm_model.visual.spatial_merge_size**2).tolist()
@@ -316,7 +349,7 @@ def get_vae_features(vae_model, x):
     elif x.ndim != 4:
         raise ValueError(f"Expected image/video tensor with 3 or 4 dims, got shape={tuple(x.shape)}")
     x = x.unsqueeze(0).type(vae_model.dtype).to(vae_model.device)
-    with torch.no_grad(), torch.amp.autocast("cuda", dtype=torch.float32):
+    with torch.no_grad(), autocast_for_device(vae_model.device, dtype=torch.float32):
         latent_dist = vae_model.encode(x).latent_dist
     latent_dist = latent_dist.parameters.detach().cpu()
     return tensor_to_bytes(latent_dist)

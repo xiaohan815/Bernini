@@ -120,13 +120,16 @@ elif fa2_installed:
     from flash_attn import flash_attn_func, flash_attn_varlen_func
     from flash_attn.bert_padding import unpad_input
 else:
-    raise ValueError(f"不能在fa2和fa3都不支持的情况下工作！！！！")
+    flash_attn_func = None
+    flash_attn_varlen_func = None
+    unpad_input = None
 
 if is_flash_attn_2_available() and IS_CUDA_AVAILABLE:
     from flash_attn.layers.rotary import apply_rotary_emb
     _flash_supports_window_size = "window_size" in list(inspect.signature(flash_attn_func).parameters)
 else:
     apply_rotary_emb = None
+    _flash_supports_window_size = False
 
 flash_241 = is_flash_attn_greater_or_equal("2.4.1")
 deterministic_g = os.environ.get("FLASH_ATTENTION_DETERMINISTIC", "0") == "1"

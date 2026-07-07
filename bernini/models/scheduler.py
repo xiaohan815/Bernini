@@ -49,7 +49,12 @@ class FlowMatchScheduler:
         if shift is not None:
             self.shift = shift
         if device is None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
+            if torch.cuda.is_available():
+                device = "cuda"
+            elif torch.backends.mps.is_available():
+                device = "mps"
+            else:
+                device = "cpu"
         sigma_start = self.sigma_min + (self.sigma_max - self.sigma_min) * denoising_strength
         if self.extra_one_step:
             self.sigmas = torch.linspace(
@@ -68,7 +73,7 @@ class FlowMatchScheduler:
 
     def step(self, model_output, timestep, sample, to_final: bool = False, **kwargs):
         if isinstance(timestep, torch.Tensor):
-            timestep = timestep.cuda(non_blocking=True)
+            timestep = timestep.to(self.timesteps.device, non_blocking=self.timesteps.device.type == "cuda")
         timestep_id = torch.argmin((self.timesteps - timestep).abs())
         sigma = self.sigmas[timestep_id]
         if to_final or timestep_id + 1 >= len(self.timesteps):

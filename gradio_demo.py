@@ -49,6 +49,7 @@ import torch
 import torch.distributed as dist
 
 from bernini.cli import DEFAULT_NEG_PROMPT, GUIDANCE_MODES, build_pipeline
+from bernini.device_utils import resolve_device, set_active_device
 from bernini.pipeline import BerniniPipeline
 from bernini.prompt_enhancer import get_system_prompt_for_task
 
@@ -698,6 +699,8 @@ def parse_args():
     parser.add_argument("--max_trained_src_id", type=int, default=5,
                         help="largest source_id seen during training (default: 5)")
     parser.add_argument("--flow_shift", type=float, default=5.0)
+    parser.add_argument("--device", default="auto",
+                        help="compute device for single-process runs: auto, cuda, mps, or cpu")
     parser.add_argument("--ulysses", type=int, default=1)
 
     parser.add_argument("--port", type=int, default=7860)
@@ -724,8 +727,13 @@ def main():
     rank = int(os.environ.get("RANK", "0"))
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
     world_size = int(os.environ.get("WORLD_SIZE", "1"))
-    DEVICE = torch.device(f"cuda:{local_rank}")
-    torch.cuda.set_device(DEVICE)
+    if world_size > 1:
+        if args.device not in ("auto", "cuda"):
+            raise ValueError("distributed Gradio runs require CUDA; use single-process mode for mps/cpu")
+        DEVICE = torch.device(f"cuda:{local_rank}")
+    else:
+        DEVICE = resolve_device(args.device)
+    set_active_device(DEVICE)
 
     if world_size > 1:
         dist.init_process_group(

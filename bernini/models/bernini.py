@@ -21,6 +21,7 @@ from transformers.configuration_utils import PretrainedConfig
 from transformers.modeling_utils import PreTrainedModel
 from transformers.utils import logging
 
+from ..device_utils import get_config_torch_dtype
 from .diffloss_fm import DiffLoss_FM
 from .wan_diffusion import GEN_Wanx22
 from .modeling_qwen2_5_vl import Qwen2_5_VLForConditionalGeneration
@@ -163,6 +164,7 @@ class BerniniConfig(PretrainedConfig):
         vae_subfolder=None,
         vae_config_path=None,
         wovae_task_list=['und_img', 'und_txt', 'und_vid'],
+        torch_dtype=None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -235,6 +237,7 @@ class BerniniConfig(PretrainedConfig):
         self.t5_tokenizer_subfolder = t5_tokenizer_subfolder
         self.t5_max_sequence_length = t5_max_sequence_length
         self.t5_combine_type = t5_combine_type
+        self.torch_dtype = torch_dtype
 
         self.architectures = ["BerniniModel"]
 
@@ -253,6 +256,7 @@ class BerniniModel(PreTrainedModel):
         self.feature_type_from_stage_one = config.feature_type_from_stage_one
         self.num_mask_token = config.num_mask_token
         self.use_t5_encoder = config.t5_text_encoder_path is not None
+        self.weight_dtype = get_config_torch_dtype(config)
 
         # =============== Init MLLM ===============
         self.mllm_attn_implementation = config.mllm_attn_implementation
@@ -268,13 +272,14 @@ class BerniniModel(PreTrainedModel):
                 self.mllm = Qwen2_5_VLForConditionalGeneration._from_config(
                     mllm_config,
                     attn_implementation=config.mllm_attn_implementation,
-                    torch_dtype=torch.bfloat16,
+                    torch_dtype=self.weight_dtype,
                 )
             else:
                 self.mllm = Qwen2_5_VLForConditionalGeneration.from_pretrained(
                     self.config.mllm_config_path,
                     subfolder=self.config.mllm_subfolder,
                     attn_implementation=config.mllm_attn_implementation,
+                    torch_dtype=self.weight_dtype,
                 )
             self.mask_tokens = nn.Parameter(torch.randn(1, self.num_mask_token, self.mllm.config.hidden_size) * 0.01)
             
@@ -327,7 +332,7 @@ class BerniniModel(PreTrainedModel):
                 return UMT5EncoderModel.from_pretrained(
                     config.t5_text_encoder_path,
                     subfolder=config.t5_text_encoder_subfolder,
-                    torch_dtype=torch.bfloat16,
+                    torch_dtype=self.weight_dtype,
                 )
 
             # Stagger loading across ranks to reduce peak memory
@@ -520,7 +525,7 @@ class BerniniModel(PreTrainedModel):
         visual_input_mask,
         visual_output_mask,
     ):
-        inputs_embeds = self.mllm.get_input_embeddings()(input_ids).to(dtype=torch.bfloat16)
+        inputs_embeds = self.mllm.get_input_embeddings()(input_ids).to(dtype=self.weight_dtype)
 
         if visual_embeds is not None and len(visual_embeds) > 0:
             visual_mask = visual_input_mask | visual_output_mask

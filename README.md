@@ -88,8 +88,28 @@ pip install --no-deps git+https://github.com/ByteDance-Seed/VeOmni.git@v0.1.10
 ```
 
 [Open-VeOmni](https://github.com/ByteDance-Seed/VeOmni) (Apache-2.0,
-Python 3.11) is a **required** dependency — all inference paths import it,
-including single-GPU.
+Python 3.11) is required for the full Bernini planner and multi-process
+parallel paths. Renderer-only Bernini-R can be imported without VeOmni in this
+branch.
+
+### macOS / Apple Silicon experimental path
+
+This branch includes a local-development path for Apple Silicon Macs. It avoids
+CUDA wheels and FlashAttention, adds `--device auto|mps|cpu`, and keeps
+renderer-only Bernini-R imports from requiring the full Bernini planner stack.
+
+```bash
+export HF_ENDPOINT=https://hf-mirror.com
+export HF_HOME=/Users/xhm5/work/solo1/models/huggingface
+
+pip install -r requirements-mac.txt
+python infer_single_gpu.py --device mps --config ByteDance/Bernini-R-1.3B-Diffusers \
+  --case assets/testcases/t2i/t2i.json --num_frames 1 --height 256 --width 256 \
+  --num_inference_steps 4
+```
+
+See [docs/mac.md](docs/mac.md) for limitations and setup details. Official
+quality/speed video inference still requires a CUDA Linux GPU host.
 
 Optional extras:
 

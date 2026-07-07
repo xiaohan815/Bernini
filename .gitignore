@@ -13,6 +13,7 @@ results/
 # local env / secrets
 .env
 *.local
+.venv*/
 
 # weights / large files
 *.safetensors

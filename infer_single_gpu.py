@@ -27,8 +27,6 @@ Full Bernini example:
 
 import argparse
 
-import torch
-
 from bernini.cli import (
     add_common_args,
     apply_case_file,
@@ -38,6 +36,7 @@ from bernini.cli import (
     resolve_system_prompt,
     setup_logging,
 )
+from bernini.device_utils import resolve_device, set_active_device
 from bernini.pipeline import BerniniPipeline
 
 
@@ -48,8 +47,8 @@ def main():
     apply_case_file(args)
     setup_logging()
 
-    device = torch.device("cuda:0")
-    torch.cuda.set_device(device)
+    device = resolve_device(args.device)
+    set_active_device(device)
     pipeline = build_pipeline(args, device)
 
     rewriter = None
